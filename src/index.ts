@@ -38,6 +38,14 @@ const DEFAULT_OPTIONS = {
   timeoutMs: 30000,
 } satisfies ReportOptions;
 
+/** Runtime error code such as ECONNREFUSED: Node's fetch sets it on `cause`, Bun and child processes on the error itself. */
+function systemCode(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  if ('code' in error && typeof error.code === 'string' && /^[A-Z][A-Z\d_]*$/.test(error.code))
+    return error.code;
+  return systemCode(error.cause);
+}
+
 /** Error text from a peer or child can contain credentials; expose only stable classifications. */
 function diagnostic(error: unknown): string {
   if (error instanceof InsufficientScopeError)
@@ -50,9 +58,27 @@ function diagnostic(error: unknown): string {
     return `HTTP ${error.status} (${error.code}); check endpoint access and configured authorization.`;
   if (error instanceof ProtocolError) return `MCP request failed (JSON-RPC ${error.code}).`;
   if (error instanceof SdkError) return `MCP connection or request failed (${error.code}).`;
-  if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-    return 'Executable not found; check the configured command and PATH.';
-  return 'Connection or request failed; check the server configuration and availability.';
+  const code = systemCode(error);
+  if (code === 'ENOENT')
+    return 'Executable not found, or its working directory does not exist; check the configured command, PATH, and cwd.';
+  return `Connection or request failed${code === undefined ? '' : ` (${code})`}; check the server configuration and availability.`;
+}
+
+/** Reject once `work` outlasts `timeoutMs`; the caller then closes the transport, which aborts it. */
+async function withDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new SdkError(SdkErrorCode.RequestTimeout, 'HTTP request timed out.'));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Servers collected at once: one slow or stalled server no longer delays the rest, while child processes and sockets stay bounded. */
@@ -116,22 +142,10 @@ export class McpReporter {
               stderr: 'ignore',
             });
       const connection = client.connect(transport, { timeout: this.options.timeoutMs });
-      if (config.url !== undefined) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          // SDK request timeouts exclude the initialized notification and its response body.
-          await Promise.race([
-            connection,
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => {
-                reject(new SdkError(SdkErrorCode.RequestTimeout, 'HTTP connection timed out.'));
-              }, this.options.timeoutMs);
-            }),
-          ]);
-        } finally {
-          clearTimeout(timer);
-        }
-      } else await connection;
+      // SDK request timeouts exclude the initialized notification and its response body.
+      await (config.url === undefined
+        ? connection
+        : withDeadline(connection, this.options.timeoutMs));
       server.connected = true;
       server.connectionTime = Math.round(performance.now() - start);
       server.implementation = client.getServerVersion();
@@ -237,6 +251,11 @@ export class McpReporter {
     }
     return report;
   }
+  /** Ask an HTTP server to free its session, which closing the transport leaves open. A server may refuse, and the collected report stands either way. */
+  private async endSession({ transport }: Client): Promise<void> {
+    if (transport instanceof StreamableHTTPClientTransport)
+      await withDeadline(transport.terminateSession(), this.options.timeoutMs).catch(() => {});
+  }
   /** Connect, collect, and close one server; its connection never outlives its own report. */
   private async report(server: ServerInfo): Promise<ServerReport> {
     const mode = this.options.protocolEra;
@@ -253,6 +272,7 @@ export class McpReporter {
       await this.connect(server, client);
       return await this.collect(server, client);
     } finally {
+      await this.endSession(client);
       await client.close().catch((error) => {
         this.progress({ stage: 'error', serverId: server.id, message: diagnostic(error) });
       });

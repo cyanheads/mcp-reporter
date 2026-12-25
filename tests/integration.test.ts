@@ -321,6 +321,62 @@ test('injected startup failure closes the transport and skips disabled entries',
   }
 });
 
+test('startup failures report the system error code, never the message around it', async () => {
+  const f = await fixture();
+  const failures: Record<string, Error> = {
+    // Node's fetch hides the network error in `cause`; Bun and child processes set `code` directly.
+    dns: new TypeError('fetch failed', {
+      cause: Object.assign(new Error('getaddrinfo ENOTFOUND sentinel'), { code: 'ENOTFOUND' }),
+    }),
+    denied: Object.assign(new Error('spawn sentinel EACCES'), { code: 'EACCES' }),
+    opaque: Object.assign(new Error('sentinel'), { code: 'sentinel value' }),
+  };
+  try {
+    await writeFile(
+      f.configPath,
+      JSON.stringify({
+        mcpServers: Object.fromEntries(
+          Object.keys(failures).map((id) => [id, { command: 'unused' }]),
+        ),
+      }),
+    );
+    const report = await f.run({
+      transportFactory: (_config, id) => ({
+        start: async () => {
+          throw failures[id];
+        },
+        send: async () => {},
+        close: async () => {},
+      }),
+    });
+    expect(report).toContain('| dns | Connection or request failed (ENOTFOUND);');
+    expect(report).toContain('| denied | Connection or request failed (EACCES);');
+    expect(report).toContain('| opaque | Connection or request failed;');
+    expect(report).not.toContain('sentinel');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('a missing working directory is named as a possible cause of a failed start', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcp-reporter-cwd-'));
+  try {
+    const config = join(dir, 'config.json');
+    const outputPath = join(dir, 'report.md');
+    await writeFile(
+      config,
+      JSON.stringify({
+        mcpServers: { misplaced: { command: 'node', cwd: join(dir, 'missing') } },
+      }),
+    );
+    await new McpReporter(config, { outputPath }).run();
+    const report = await readFile(outputPath, 'utf8');
+    expect(report).toMatch(/\| misplaced \| .*\bcwd\b/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 /** One in-memory SDK server per configured ID, connected through `transportFactory`. */
 async function servers(ids: string[], listTools: (id: string) => Promise<void> = async () => {}) {
   const dir = await mkdtemp(join(tmpdir(), 'mcp-reporter-many-'));

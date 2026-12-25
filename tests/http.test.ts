@@ -279,3 +279,77 @@ for (const stall of ['headers', 'body'] as const) {
     }
   });
 }
+
+for (const ending of ['accepted', 'refused', 'stalled'] as const) {
+  test(`HTTP session is ended after collection without costing the report: DELETE ${ending}`, async () => {
+    const ended: { session: string | string[] | undefined; auth: string | undefined }[] = [];
+    const http = createServer(async (request, response) => {
+      if (request.method === 'DELETE') {
+        ended.push({
+          session: request.headers['mcp-session-id'],
+          auth: request.headers.authorization,
+        });
+        if (ending !== 'stalled') response.writeHead(ending === 'accepted' ? 200 : 500).end();
+        return;
+      }
+      if (request.method !== 'POST') {
+        response.writeHead(405).end();
+        return;
+      }
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const message = JSON.parse(body);
+      if (message.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      const result =
+        message.method === 'initialize'
+          ? {
+              protocolVersion: message.params.protocolVersion,
+              serverInfo: { name: 'session-fixture', version: '1' },
+              capabilities: { tools: {} },
+            }
+          : { tools: [{ name: 'session-tool', inputSchema: { type: 'object' } }] };
+      response
+        .writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'session-1' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+    });
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+    const address = http.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback TCP address');
+    const dir = await mkdtemp(join(tmpdir(), 'mcp-reporter-session-'));
+    try {
+      const config = join(dir, 'config.json');
+      const outputPath = join(dir, 'report.md');
+      const messages: string[] = [];
+      await writeFile(
+        config,
+        JSON.stringify({
+          mcpServers: {
+            stateful: {
+              url: `http://127.0.0.1:${address.port}/mcp`,
+              headers: { Authorization: 'Bearer session-secret' },
+            },
+          },
+        }),
+      );
+      await new McpReporter(config, {
+        outputPath,
+        timeoutMs: 500,
+        progressCallback: (event) => {
+          if (event.stage === 'error') messages.push(event.message);
+        },
+      }).run();
+      expect(ended).toEqual([{ session: 'session-1', auth: 'Bearer session-secret' }]);
+      const report = await readFile(outputPath, 'utf8');
+      expect(report).toContain('session-tool');
+      expect(report).not.toContain('incomplete');
+      expect(messages).toEqual([]);
+    } finally {
+      http.closeAllConnections();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}

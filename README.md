@@ -6,7 +6,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-1.2.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![npm](https://img.shields.io/npm/v/mcp-reporter?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/mcp-reporter) [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522.12.0-339933.svg?style=flat-square)](https://nodejs.org/) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-2.4.0-8A2BE2.svg?style=flat-square)](https://github.com/modelcontextprotocol/typescript-sdk)
+[![Version](https://img.shields.io/badge/Version-1.2.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![npm](https://img.shields.io/npm/v/mcp-reporter?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/mcp-reporter) [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522.12.0-339933.svg?style=flat-square)](https://nodejs.org/) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-2.6.0-8A2BE2.svg?style=flat-square)](https://github.com/modelcontextprotocol/typescript-sdk)
 
 [Quick start](#quick-start) · [Configuration](#configuration) · [Report contents](#report-contents) · [Library](#use-as-a-library) · [Development](#development)
 
@@ -106,7 +106,7 @@ Auto mode can start an extra short-lived stdio process and wait for a probe time
 | Section | Included information |
 | --- | --- |
 | Executive summary | Connection counts and collected capability counts |
-| Connection failures | Configured server ID and safe failure reason |
+| Connection failures | Configured server ID and safe failure reason, with the system error code when there is one (`ECONNREFUSED`, `ENOTFOUND`, a TLS certificate code) |
 | Server information | Transport, implementation identity, negotiated protocol, connection time, advertised flags, instructions |
 | Tools | Names, titles, descriptions, input/output schemas, annotations, icons and extension metadata |
 | Resources and templates | URIs/templates, names, descriptions, MIME types and supplied metadata |
@@ -133,6 +133,8 @@ Tables carry the summary. Collapsible details hold each entry's full description
 | `-h, --help` | — | Print help |
 
 For HTTP servers, the timeout bounds the entire handshake, including the initialized notification response. A timeout closes the transport, records a connection failure, and allows the remaining servers to be reported. Each capability-list request retains its own timeout.
+
+When an HTTP server issues a session, the reporter ends it with a `DELETE` request after reading the lists, bounded by the same timeout. A server that refuses the request does not change the report.
 
 Existing positive flags `-s/--schemas`, `-m/--metadata`, and `-e/--examples` remain accepted. MCP enumeration has no examples source; examples appear only when a programmatic caller supplies them to the renderer.
 
