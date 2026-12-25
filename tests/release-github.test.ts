@@ -14,6 +14,15 @@ test('a flat annotation ending in its changelog link is publishable, with or wit
   );
 });
 
+test('a changelog link into another series directory is refused, since it would publish a dead link', () => {
+  const [error, ...rest] = checkTagMessage(
+    tag('Faster collection', link.replace('/1.3.x/', '/1.2.x/')),
+    '1.3.0',
+  );
+  expect(error).toContain('changelog/1.3.x/1.3.0.md');
+  expect(rest).toEqual([]);
+});
+
 test('a lightweight tag is refused before its message is read', () => {
   const [error, ...rest] = checkTagMessage(tag('Faster collection', link, 'commit'), '1.3.0');
   expect(error).toContain('lightweight');

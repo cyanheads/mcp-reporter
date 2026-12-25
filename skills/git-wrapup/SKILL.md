@@ -3,7 +3,7 @@ name: git-wrapup
 description: Land verified mcp-reporter changes as a stack of logical commits topped by a release commit — in release PR mode on `release/<version>`, pushed, with the PR open. No tag, no push to `main`, no publish; `release-and-publish` merges, tags, and ships.
 metadata:
   author: cyanheads
-  version: "1.1"
+  version: "1.2"
   type: project-workflow
 ---
 
@@ -64,11 +64,11 @@ Verify each group before committing it, in a snapshot built from a temporary ind
 GIT_INDEX_FILE=<scratch>/index git read-tree HEAD
 GIT_INDEX_FILE=<scratch>/index git add -- <paths>
 GIT_INDEX_FILE=<scratch>/index git checkout-index -a --prefix=<scratch>/tree/
-ln -s "$PWD/node_modules" <scratch>/tree/node_modules
+cp -cR node_modules <scratch>/tree/node_modules    # a copy: tsc and tests resolve a symlink outside the snapshot
 (cd <scratch>/tree && bunx tsc --noEmit && bunx tsc -p tsconfig.tests.json && bun test)
 ```
 
-Check the baseline (HEAD alone) first. A failure the baseline shares is a snapshot problem to resolve before judging the group: copy `node_modules` (`cp -cR`) or `git init` the export. A group that fails where the baseline passes merges with the files it depends on while still uncommitted. Never commit to find out, never run `devcheck`, `rebuild`, or `test:package` per commit, and never rewrite history to repair grouping. Then commit the same unchanged paths by pathspec, never the bare index, so nothing staged earlier rides along:
+Check the baseline (HEAD alone) first. A failure the baseline shares is a snapshot problem to resolve before judging the group, such as a test that needs a git repository: `git init` the export. A group that fails where the baseline passes merges with the files it depends on while still uncommitted. Never commit to find out, never run `devcheck`, `rebuild`, or `test:package` per commit, and never rewrite history to repair grouping. Then commit the same unchanged paths by pathspec, never the bare index, so nothing staged earlier rides along:
 
 ```bash
 git add <paths>

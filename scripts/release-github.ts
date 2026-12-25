@@ -60,12 +60,13 @@ export function checkTagMessage(tag: TagMessage, version: string): string[] {
       `body has section headers (${headers.map((line) => `"${line}"`).join(', ')}) — flat bullets only; sections belong in the changelog entry`,
     );
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const series = version.split('.', 2).join('.');
   const changelogLink = new RegExp(
-    `^\\[CHANGELOG v${escaped}\\]\\(\\S+/changelog/\\d+\\.\\d+\\.x/${escaped}\\.md\\)`,
+    `^\\[CHANGELOG v${escaped}\\]\\(\\S+/changelog/${series.replace('.', '\\.')}\\.x/${escaped}\\.md\\)`,
   );
   if (!changelogLink.test(lines.at(-1) ?? ''))
     errors.push(
-      `final line is not the changelog link — end the body with "[CHANGELOG v${version}](https://github.com/cyanheads/mcp-reporter/blob/main/changelog/<major.minor>.x/${version}.md)"`,
+      `final line is not the changelog link — end the body with "[CHANGELOG v${version}](https://github.com/cyanheads/mcp-reporter/blob/main/changelog/${series}.x/${version}.md)"`,
     );
   return errors;
 }
