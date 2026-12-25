@@ -54,6 +54,7 @@ test('disabled servers are skipped and failed connections still produce a report
     await new McpReporter(config, { outputPath, progressCallback: () => {} }).run();
     const report = await readFile(outputPath, 'utf8');
     expect(report).toContain('Connection Failures');
+    expect(report).toContain('| Enabled servers | 1 |');
     expect(report).not.toContain('disabled');
   } finally {
     log.mockRestore();

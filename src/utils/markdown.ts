@@ -58,7 +58,7 @@ export const MarkdownGenerator = {
     output += table(
       ['Metric', 'Count'],
       [
-        ['Configured servers', String(servers.length)],
+        ['Enabled servers', String(servers.length)],
         ['Connected servers', String(connected.length)],
         ['Failed connections', String(failed.length)],
         ...Object.entries(labels).map(([key, label]) => [
