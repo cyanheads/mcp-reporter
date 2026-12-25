@@ -71,9 +71,7 @@ export interface ServerInfo {
 }
 /** A list is either complete, not advertised, or incomplete with a safe diagnostic. */
 export type CapabilityStatus =
-  | { state: 'complete' }
-  | { state: 'not-advertised' }
-  | { state: 'incomplete'; error: string };
+  { state: 'complete' } | { state: 'not-advertised' } | { state: 'incomplete'; error: string };
 /** Full server report. */
 export interface ServerReport extends ServerInfo {
   capabilities: ServerCapabilities;
