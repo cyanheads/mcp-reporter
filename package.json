@@ -1,6 +1,6 @@
 {
   "name": "mcp-reporter",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Generate Markdown capability reports for local and remote Model Context Protocol servers.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

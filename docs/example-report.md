@@ -1,12 +1,12 @@
 # MCP Server Capabilities Report
 
-Generated on: 2026-11-15T13:18:41.405Z
+Generated on: 2026-12-25T12:46:20.269Z
 
 ## Executive Summary
 
 | Metric | Count |
 | --- | --- |
-| Configured servers | 1 |
+| Enabled servers | 1 |
 | Connected servers | 1 |
 | Failed connections | 0 |
 | Tools | 1 |

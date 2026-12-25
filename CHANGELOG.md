@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [1.2.1](changelog/1.2.x/1.2.1.md) — 2026-12-25
+
+HTTP sessions are ended after collection, connection failures name the system error code, and the server count is labelled Enabled servers. MCP SDK 2.6.
+
 ## [1.2.0](changelog/1.2.x/1.2.0.md) — 2026-11-15
 
 Servers are collected four at a time, same-origin HTTP redirects are followed, and descriptions and instructions render as verbatim text. ServerInfo.client is deprecated. Dependencies are updated, including ora 10 and MCP SDK 2.4.
