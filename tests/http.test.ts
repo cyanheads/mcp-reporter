@@ -1,11 +1,21 @@
 /** tests/http.test.ts — Real loopback HTTP verifies modern and legacy SDK serving. */
-import { expect, test } from 'bun:test';
+import { afterEach, expect, jest, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createMcpHandler, Server } from '@modelcontextprotocol/server';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { createMcpHandler, InMemoryTransport, Server } from '@modelcontextprotocol/server';
 import { McpReporter } from '../src/index.js';
+
+/**
+ * A deadline test fakes the clock and moves it only once its peer has stalled, so an exchange that
+ * should succeed never races the deadline, however slow the machine.
+ */
+const TIMEOUT_MS = 30_000;
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 for (const protocolEra of ['legacy', 'auto', '2026-07-28'] as const) {
   test(`HTTP ${protocolEra} reports modern definitions and preserves private headers`, async () => {
@@ -134,7 +144,7 @@ test('HTTP follows a same-origin redirect and refuses a cross-origin one before 
         },
       }),
     );
-    await new McpReporter(config, { outputPath, timeoutMs: 2000 }).run();
+    await new McpReporter(config, { outputPath }).run();
     const report = await readFile(outputPath, 'utf8');
     expect(report).toContain('redirected-tool');
     expect(report).toContain('## sameOrigin');
@@ -169,7 +179,7 @@ for (const status of [401, 403, 500]) {
           },
         }),
       );
-      await new McpReporter(config, { outputPath, protocolEra: 'auto', timeoutMs: 1000 }).run();
+      await new McpReporter(config, { outputPath, protocolEra: 'auto' }).run();
       const report = await readFile(outputPath, 'utf8');
       expect(report).toContain('Connection Failures');
       expect(report).not.toContain('secret');
@@ -182,15 +192,18 @@ for (const status of [401, 403, 500]) {
 }
 
 test('HTTP discovery timeout is a failure rather than a legacy fallback', async () => {
+  jest.useFakeTimers();
   let requests = 0;
   const http = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     fetch: async (request) => {
       requests++;
-      await new Promise<void>((resolve) =>
+      const aborted = new Promise<void>((resolve) =>
         request.signal.addEventListener('abort', () => resolve(), { once: true }),
       );
+      jest.advanceTimersByTime(TIMEOUT_MS);
+      await aborted;
       return new Response(null, { status: 499 });
     },
   });
@@ -199,7 +212,11 @@ test('HTTP discovery timeout is a failure rather than a legacy fallback', async 
     const config = join(dir, 'config.json');
     const outputPath = join(dir, 'report.md');
     await writeFile(config, JSON.stringify({ mcpServers: { remote: { url: String(http.url) } } }));
-    await new McpReporter(config, { outputPath, protocolEra: 'auto', timeoutMs: 50 }).run();
+    await new McpReporter(config, {
+      outputPath,
+      protocolEra: 'auto',
+      timeoutMs: TIMEOUT_MS,
+    }).run();
     const report = await readFile(outputPath, 'utf8');
     expect(report).toContain('Connection Failures');
     expect(report.replaceAll('\\', '')).toContain('REQUEST_TIMEOUT');
@@ -212,9 +229,10 @@ test('HTTP discovery timeout is a failure rather than a legacy fallback', async 
 
 for (const stall of ['headers', 'body'] as const) {
   test(`HTTP initialized notification timeout aborts stalled ${stall} and continues reporting`, async () => {
-    let releaseTimer: ReturnType<typeof setTimeout> | undefined;
-    let fixtureReleased = false;
-    const { promise: notificationClosed, resolve: markClosed } = Promise.withResolvers<void>();
+    jest.useFakeTimers();
+    const stalled = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    const healthyDone = Promise.withResolvers<void>();
     const http = createServer(async (request, response) => {
       if (request.method !== 'POST') {
         response.writeHead(405).end();
@@ -235,22 +253,25 @@ for (const stall of ['headers', 'body'] as const) {
             },
           }),
         );
-      } else if (request.url === '/stalled') {
-        response.on('close', markClosed);
+      } else {
+        // The response never ends, so it closes only when the reporter aborts the request.
+        response.on('close', aborted.resolve);
         if (stall === 'body') {
           response.writeHead(202, { 'content-type': 'text/plain' });
           response.flushHeaders();
           response.write('unfinished');
         }
-        releaseTimer = setTimeout(() => {
-          fixtureReleased = true;
-          response.end();
-        }, 1000);
-      } else response.writeHead(202).end();
+        stalled.resolve();
+      }
     });
     await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Expected loopback TCP address');
+    const url = `http://127.0.0.1:${address.port}/`;
+    const healthy = new Server({ name: 'healthy-fixture', version: '1' }, { capabilities: {} });
+    healthy.onclose = healthyDone.resolve;
+    const [healthyClient, healthyServer] = InMemoryTransport.createLinkedPair();
+    await healthy.connect(healthyServer);
     const dir = await mkdtemp(join(tmpdir(), 'mcp-reporter-initialized-timeout-'));
     try {
       const config = join(dir, 'config.json');
@@ -258,21 +279,24 @@ for (const stall of ['headers', 'body'] as const) {
       await writeFile(
         config,
         JSON.stringify({
-          mcpServers: {
-            stalled: { url: `http://127.0.0.1:${address.port}/stalled` },
-            healthy: { url: `http://127.0.0.1:${address.port}/healthy` },
-          },
+          mcpServers: { stalled: { url }, healthy: { command: 'unused' } },
         }),
       );
-      await new McpReporter(config, { outputPath, timeoutMs: 50 }).run();
+      const run = new McpReporter(config, {
+        outputPath,
+        timeoutMs: TIMEOUT_MS,
+        transportFactory: (_config, id) =>
+          id === 'healthy' ? healthyClient : new StreamableHTTPClientTransport(new URL(url)),
+      }).run();
+      await Promise.all([stalled.promise, healthyDone.promise]);
+      jest.advanceTimersByTime(TIMEOUT_MS);
+      await run;
       const report = await readFile(outputPath, 'utf8');
       expect(report).toContain('Connection Failures');
       expect(report.replaceAll('\\', '')).toContain('REQUEST_TIMEOUT');
       expect(report).toContain('## healthy');
-      await notificationClosed;
-      expect(fixtureReleased).toBe(false);
+      await aborted.promise;
     } finally {
-      clearTimeout(releaseTimer);
       http.closeAllConnections();
       await new Promise<void>((resolve) => http.close(() => resolve()));
       await rm(dir, { recursive: true, force: true });
@@ -282,6 +306,7 @@ for (const stall of ['headers', 'body'] as const) {
 
 for (const ending of ['accepted', 'refused', 'stalled'] as const) {
   test(`HTTP session is ended after collection without costing the report: DELETE ${ending}`, async () => {
+    jest.useFakeTimers();
     const ended: { session: string | string[] | undefined; auth: string | undefined }[] = [];
     const http = createServer(async (request, response) => {
       if (request.method === 'DELETE') {
@@ -289,7 +314,8 @@ for (const ending of ['accepted', 'refused', 'stalled'] as const) {
           session: request.headers['mcp-session-id'],
           auth: request.headers.authorization,
         });
-        if (ending !== 'stalled') response.writeHead(ending === 'accepted' ? 200 : 500).end();
+        if (ending === 'stalled') jest.advanceTimersByTime(TIMEOUT_MS);
+        else response.writeHead(ending === 'accepted' ? 200 : 500).end();
         return;
       }
       if (request.method !== 'POST') {
@@ -336,7 +362,7 @@ for (const ending of ['accepted', 'refused', 'stalled'] as const) {
       );
       await new McpReporter(config, {
         outputPath,
-        timeoutMs: 500,
+        timeoutMs: TIMEOUT_MS,
         progressCallback: (event) => {
           if (event.stage === 'error') messages.push(event.message);
         },

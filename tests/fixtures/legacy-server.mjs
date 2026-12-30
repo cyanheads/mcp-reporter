@@ -4,13 +4,16 @@ import { createInterface } from 'node:readline';
 
 if (process.env.FIXTURE_PID_FILE) appendFileSync(process.env.FIXTURE_PID_FILE, `${process.pid}\n`);
 const input = createInterface({ input: process.stdin });
-input.on('line', (line) => {
+input.on('line', async (line) => {
   const request = JSON.parse(line);
   if (request.id === undefined) return;
   let result;
   switch (request.method) {
     case 'server/discover':
-      if (process.argv.includes('--silent-probe')) return;
+      if (process.argv.includes('--silent-probe')) {
+        await fetch(process.env.FIXTURE_PROBE_URL);
+        return;
+      }
       if (process.argv.includes('--exit-on-probe')) process.exit(0);
       process.stdout.write(
         `${JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Unsupported method' } })}\n`,
