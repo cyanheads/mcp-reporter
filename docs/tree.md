@@ -1,6 +1,6 @@
 # mcp-reporter - Directory Structure
 
-Generated on: 2026-11-15 13:49:36
+Generated on: 2026-12-30 22:28:37
 
 ```text
 mcp-reporter/
@@ -61,8 +61,10 @@ mcp-reporter/
 │   ├── utils/
 │   │   ├── markdown.ts
 │   │   └── progress.ts
+│   ├── capability-list.ts
 │   ├── cli.ts
 │   ├── config.ts
+│   ├── diagnostic.ts
 │   ├── index.ts
 │   ├── is-entry-point.ts
 │   └── version.ts

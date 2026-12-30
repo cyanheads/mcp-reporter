@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [1.2.2](changelog/1.2.x/1.2.2.md) — 2026-12-30
+
+An invalid definition no longer discards the rest of its list: valid entries are reported and each invalid one is named. Timeouts above 2147483647 ms are rejected.
+
 ## [1.2.1](changelog/1.2.x/1.2.1.md) — 2026-12-25
 
 HTTP sessions are ended after collection, connection failures name the system error code, and the server count is labelled Enabled servers. MCP SDK 2.6.
