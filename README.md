@@ -20,7 +20,7 @@ It enumerates tools, resources, resource templates, and prompts. It does not exe
 
 ## Quick start
 
-Requires **Node.js 22.12 or newer**. Development uses **Bun 1.4 or newer**.
+Requires **Node.js 22.12 or newer**. Development uses **Bun 1.5 or newer**.
 
 Create `mcp-servers.json` with a server you already run:
 
@@ -112,7 +112,7 @@ Auto mode can start an extra short-lived stdio process and wait for a probe time
 | Resources and templates | URIs/templates, names, descriptions, MIME types and supplied metadata |
 | Prompts | Names, descriptions, arguments, required flags and supplied metadata |
 
-Up to four servers are collected at once, and each connection closes as soon as its lists are read; the report keeps configuration order. Lists are collected page by page. Each capability is reported as **not advertised**, **complete** (possibly empty), or **incomplete**. Page limits, repeated cursors and request failures keep collected entries and mark their counts as partial. A failed server or list does not discard successful neighbors.
+Up to four servers are collected at once, and each connection closes as soon as its lists are read; the report keeps configuration order. Lists are collected page by page. Each capability is reported as **not advertised**, **complete** (possibly empty), or **incomplete**. Page limits, repeated cursors and request failures keep collected entries and mark their counts as partial. A definition that breaks the MCP schema is left out, and the status gives its position, name and invalid fields, for example `Entry 2 ("lookup") is invalid and left out: inputSchema.` A failed server or list does not discard successful neighbors.
 
 Tables carry the summary. Collapsible details hold each entry's full description and the server instructions as verbatim text, followed by schemas and the remaining definition fields. Icons remain metadata rather than remote image loads. Server annotations are hints supplied by the server, not independently verified safety guarantees. Enumeration retains advertisements even when a client might refuse to call a tool with an invalid schema extension.
 
@@ -127,7 +127,7 @@ Tables carry the summary. Collapsible details hold each entry's full description
 | `--no-examples` | Examples included | Hide caller-supplied examples |
 | `--protocol-era <era>` | `legacy` | `legacy`, `auto`, or `2026-07-28` |
 | `--max-pages <count>` | `64` | Positive page bound for each capability list |
-| `--timeout <ms>` | `30000` | Positive connection/request timeout |
+| `--timeout <ms>` | `30000` | Positive connection/request timeout, up to `2147483647` |
 | `-q, --quiet` | Off | Suppress progress; fatal errors still go to stderr |
 | `-V, --version` | — | Print package version |
 | `-h, --help` | — | Print help |

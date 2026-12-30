@@ -3,7 +3,7 @@ name: field-test
 description: Exercise mcp-reporter's collected reports through in-memory, stdio, HTTP and compiled Node entry points.
 metadata:
   author: cyanheads
-  version: "1.0"
+  version: "1.1"
   type: project-workflow
 ---
 
@@ -18,7 +18,7 @@ Verify applicable boundaries:
 - All four capability classes, full optional descriptor metadata, server identity/instructions and negotiated protocol version.
 - Legacy default without discovery, auto fallback, pinned modern success/failure, and both stdio/Streamable HTTP.
 - Later pages, empty pages with cursors, empty-string cursors, repeated cursors, limits and later-page errors. Counts must disclose incompleteness.
-- Unadvertised, successful empty, malformed and failed lists. One server/list failure must not discard successful neighbors.
+- Unadvertised, successful empty, malformed and failed lists. One invalid definition is named and costs no other entry or page, in both protocol eras. One server/list failure must not discard successful neighbors.
 - Config shape validation, disabled entries, transport conflicts and static headers.
 - Credential sentinels in env/args/headers/URLs and nested errors; none may reach diagnostics, callbacks or reports through configuration/error handling.
 - Rendering flags independently and together, supplied examples, zero connection duration, delimiter escaping and code-fence balance.

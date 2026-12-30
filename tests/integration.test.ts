@@ -3,7 +3,7 @@ import { expect, spyOn, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ServerCapabilities } from '@modelcontextprotocol/server';
+import type { ServerCapabilities, Transport } from '@modelcontextprotocol/server';
 import {
   InMemoryTransport,
   ProtocolError,
@@ -271,6 +271,136 @@ test('a malformed response is incomplete, not an empty successful list', async (
   }
 });
 
+/** Raw JSON-RPC peer for either era; an SDK server refuses to send the invalid pages these tests need. */
+function rawPeer(
+  capabilities: ServerCapabilities,
+  list: (method: string, cursor: unknown) => Record<string, unknown>,
+): Transport {
+  const modern = { resultType: 'complete', ttlMs: 0, cacheScope: 'private' };
+  const transport: Transport = {
+    start: async () => {},
+    close: async () => transport.onclose?.(),
+    send: async (message) => {
+      if (!('method' in message) || !('id' in message)) return;
+      const { id, method, params } = message;
+      const result =
+        method === 'initialize'
+          ? {
+              protocolVersion: params?.protocolVersion,
+              capabilities,
+              serverInfo: { name: 'raw', version: '1' },
+            }
+          : method === 'server/discover'
+            ? { ...modern, supportedVersions: ['2026-07-28'], capabilities }
+            : { ...modern, ...list(method, params?.cursor) };
+      transport.onmessage?.({ jsonrpc: '2.0', id, result });
+    },
+  };
+  return transport;
+}
+
+/** Report on one raw peer, without the Markdown escapes that split field names. */
+async function reportOn(peer: Transport, options: Partial<ReportOptions>) {
+  const dir = await mkdtemp(join(tmpdir(), 'mcp-reporter-raw-'));
+  const configPath = join(dir, 'config.json');
+  const outputPath = join(dir, 'report.md');
+  try {
+    await writeFile(configPath, JSON.stringify({ mcpServers: { raw: { command: 'unused' } } }));
+    await new McpReporter(configPath, {
+      outputPath,
+      transportFactory: () => peer,
+      ...options,
+    }).run();
+    return (await readFile(outputPath, 'utf8')).replaceAll('\\', '');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+for (const protocolEra of ['legacy', '2026-07-28'] as const) {
+  test(`${protocolEra}: an invalid definition is named and costs no other entry or page`, async () => {
+    const inputSchema = { type: 'object' };
+    const report = await reportOn(
+      rawPeer({ tools: {} }, (_method, cursor) =>
+        cursor === undefined
+          ? { tools: [{ name: 'good', inputSchema }, { name: 'no-schema' }], nextCursor: 'next' }
+          : {
+              tools: [
+                { name: 'later', inputSchema },
+                { name: 7, inputSchema: { type: 'array' } },
+                'not a definition',
+              ],
+            },
+      ),
+      { protocolEra },
+    );
+    expect(report).toContain('### Tools (2 (incomplete))');
+    expect(report).toContain('<summary>good</summary>');
+    expect(report).toContain('<summary>later</summary>');
+    expect(report).toContain(
+      '**Incomplete:** Entry 2 ("no-schema") is invalid and left out: inputSchema. Entry 4 is invalid and left out: name, inputSchema.type. Entry 5 is invalid and left out.\n',
+    );
+    expect(report).not.toContain('INVALID_RESULT');
+  });
+
+  test(`${protocolEra}: resources, templates, and prompts keep their valid entries too`, async () => {
+    const pages: Record<string, Record<string, unknown>> = {
+      'resources/list': { resources: [{ name: 'no-uri' }, { name: 'record', uri: 'data://1' }] },
+      'resources/templates/list': {
+        resourceTemplates: [
+          { name: 'records', uriTemplate: 'data://{id}' },
+          { name: 'no-template' },
+        ],
+      },
+      'prompts/list': {
+        prompts: [{ name: 'greeting' }, { name: 'bad-argument', arguments: [{ required: true }] }],
+      },
+    };
+    const report = await reportOn(
+      rawPeer({ resources: {}, prompts: {} }, (method) => pages[method] ?? {}),
+      { protocolEra },
+    );
+    for (const value of [
+      '### Direct Resources (1 (incomplete))',
+      'Entry 1 ("no-uri") is invalid and left out: uri.',
+      '<summary>record</summary>',
+      '### Resource Templates (1 (incomplete))',
+      'Entry 2 ("no-template") is invalid and left out: uriTemplate.',
+      '<summary>records</summary>',
+      '### Prompts (1 (incomplete))',
+      'Entry 2 ("bad-argument") is invalid and left out: arguments[0].name.',
+      '<summary>greeting</summary>',
+    ])
+      expect(report).toContain(value);
+  });
+
+  test(`${protocolEra}: a page that is itself invalid keeps its entries and stays incomplete`, async () => {
+    const tools = [{ name: 'good', inputSchema: { type: 'object' } }];
+    const report = await reportOn(
+      rawPeer({ tools: {} }, () => ({ tools, nextCursor: null })),
+      { protocolEra },
+    );
+    expect(report).toContain('### Tools (1 (incomplete))');
+    expect(report).toContain('<summary>good</summary>');
+    expect(report).toContain('**Incomplete:** The list result is invalid: nextCursor.\n');
+  });
+}
+
+test('a page fault only the SDK can name keeps the entries and its error code', async () => {
+  const report = await reportOn(
+    rawPeer({ tools: {} }, (_method, cursor) => ({
+      ttlMs: undefined,
+      tools: [{ name: `tool-${cursor ?? 'first'}`, inputSchema: { type: 'object' } }],
+      ...(cursor === undefined ? { nextCursor: 'last' } : {}),
+    })),
+    { protocolEra: '2026-07-28' },
+  );
+  expect(report).toContain('### Tools (2 (incomplete))');
+  expect(report).toContain('<summary>tool-first</summary>');
+  expect(report).toContain('<summary>tool-last</summary>');
+  expect(report).toContain('**Incomplete:** MCP connection or request failed (INVALID_RESULT).\n');
+});
+
 test('report-write failure closes the successful connection', async () => {
   const f = await fixture();
   try {
@@ -394,7 +524,6 @@ async function servers(ids: string[], listTools: (id: string) => Promise<void> =
   const run = async () => {
     await new McpReporter(configPath, {
       outputPath,
-      timeoutMs: 1000,
       transportFactory: async (_config, id) => {
         const server = new Server({ name: id, version: '1.0.0' }, { capabilities: { tools: {} } });
         server.setRequestHandler('tools/list', async () => {

@@ -41,6 +41,9 @@ test('invalid envelope and connection bounds reject before connecting', () => {
     expect(() => new McpReporter('unused', { maxPages: value })).toThrow('maxPages');
     expect(() => new McpReporter('unused', { timeoutMs: value })).toThrow('timeoutMs');
   }
+  // A longer delay does not fit a runtime timer, which then fires after 1 ms.
+  expect(() => new McpReporter('unused', { timeoutMs: 2 ** 31 })).toThrow('timeoutMs');
+  expect(() => new McpReporter('unused', { timeoutMs: 2 ** 31 - 1 })).not.toThrow();
 });
 test('prototype-shaped IDs are ordinary server entries', () => {
   const parsed = parseConfig(JSON.parse('{"mcpServers":{"__proto__":{"command":"node"}}}'));

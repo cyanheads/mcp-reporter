@@ -4,16 +4,15 @@ import { dirname } from 'node:path';
 import type { Transport } from '@modelcontextprotocol/client';
 import {
   Client,
-  InsufficientScopeError,
-  ProtocolError,
   SdkError,
   SdkErrorCode,
-  SdkHttpError,
   StreamableHTTPClientTransport,
-  UnauthorizedError,
+  specTypeSchemas,
 } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { collectList } from './capability-list.js';
 import { parseConfig } from './config.js';
+import { diagnostic } from './diagnostic.js';
 import { isEntryPoint } from './is-entry-point.js';
 import type {
   ProgressEvent,
@@ -38,31 +37,8 @@ const DEFAULT_OPTIONS = {
   timeoutMs: 30000,
 } satisfies ReportOptions;
 
-/** Runtime error code such as ECONNREFUSED: Node's fetch sets it on `cause`, Bun and child processes on the error itself. */
-function systemCode(error: unknown): string | undefined {
-  if (!(error instanceof Error)) return undefined;
-  if ('code' in error && typeof error.code === 'string' && /^[A-Z][A-Z\d_]*$/.test(error.code))
-    return error.code;
-  return systemCode(error.cause);
-}
-
-/** Error text from a peer or child can contain credentials; expose only stable classifications. */
-function diagnostic(error: unknown): string {
-  if (error instanceof InsufficientScopeError)
-    return 'Authorization failed: the configured credentials lack the required scope.';
-  if (error instanceof UnauthorizedError)
-    return 'Authorization required; check the configured credentials.';
-  if (error instanceof SdkHttpError && error.status >= 300 && error.status < 400)
-    return `HTTP ${error.status} redirect not followed: it leaves the configured origin or changes the request method; configure the final endpoint URL.`;
-  if (error instanceof SdkHttpError)
-    return `HTTP ${error.status} (${error.code}); check endpoint access and configured authorization.`;
-  if (error instanceof ProtocolError) return `MCP request failed (JSON-RPC ${error.code}).`;
-  if (error instanceof SdkError) return `MCP connection or request failed (${error.code}).`;
-  const code = systemCode(error);
-  if (code === 'ENOENT')
-    return 'Executable not found, or its working directory does not exist; check the configured command, PATH, and cwd.';
-  return `Connection or request failed${code === undefined ? '' : ` (${code})`}; check the server configuration and availability.`;
-}
+/** Longest delay a runtime timer holds; a larger one overflows and fires after 1 ms. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 /** Reject once `work` outlasts `timeoutMs`; the caller then closes the transport, which aborts it. */
 async function withDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
@@ -94,8 +70,9 @@ export class McpReporter {
     this.options = { ...DEFAULT_OPTIONS, ...options };
     if (!Number.isSafeInteger(this.options.maxPages) || this.options.maxPages < 1)
       throw new Error('maxPages must be a positive integer.');
-    if (!Number.isSafeInteger(this.options.timeoutMs) || this.options.timeoutMs < 1)
-      throw new Error('timeoutMs must be a positive integer.');
+    const { timeoutMs } = this.options;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS)
+      throw new Error(`timeoutMs must be a positive integer up to ${MAX_TIMEOUT_MS}.`);
     if (!['legacy', 'auto', '2026-07-28'].includes(this.options.protocolEra))
       throw new Error('protocolEra must be legacy, auto, or 2026-07-28.');
   }
@@ -116,8 +93,15 @@ export class McpReporter {
       .map(([id, config]) => ({ id, name: id, config, connected: false }));
     this.progress({ stage: 'init', message: `Found ${this.servers.length} enabled MCP servers` });
   }
-  /** Connect `client` and record identity on `server`; a failure is recorded there, not thrown. */
-  private async connect(server: ServerInfo, client: Client): Promise<void> {
+  /**
+   * Connect `client` and record identity on `server`; a failure is recorded there, not thrown.
+   * `onResult` receives every JSON-RPC result as the server sent it, before the SDK validates it.
+   */
+  private async connect(
+    server: ServerInfo,
+    client: Client,
+    onResult: (result: unknown) => void,
+  ): Promise<void> {
     let transport: Transport | undefined;
     this.progress({
       stage: 'connecting',
@@ -141,6 +125,12 @@ export class McpReporter {
               cwd: config.cwd,
               stderr: 'ignore',
             });
+      // The SDK chains a message handler that is set before connect().
+      const { onmessage } = transport;
+      transport.onmessage = (message, extra) => {
+        if ('result' in message) onResult(message.result);
+        onmessage?.(message, extra);
+      };
       const connection = client.connect(transport, { timeout: this.options.timeoutMs });
       // SDK request timeouts exclude the initialized notification and its response body.
       await (config.url === undefined
@@ -165,7 +155,11 @@ export class McpReporter {
       });
     }
   }
-  private async collect(server: ServerInfo, client: Client): Promise<ServerReport> {
+  private async collect(
+    server: ServerInfo,
+    client: Client,
+    lastResult: () => unknown,
+  ): Promise<ServerReport> {
     const capabilities: Required<ServerCapabilities> = {
       tools: [],
       resources: [],
@@ -175,39 +169,42 @@ export class McpReporter {
     const capabilityStatus: NonNullable<ServerReport['capabilityStatus']> = {};
     const report: ServerReport = { ...server, capabilities, capabilityStatus };
     if (!server.connected) return report;
-    const requests = {
-      tools: async (cursor?: string) => {
-        const page = await client.request(
-          { method: 'tools/list', params: cursor === undefined ? {} : { cursor } },
-          { timeout: this.options.timeoutMs },
-        );
-        capabilities.tools.push(...page.tools);
-        return page.nextCursor;
-      },
-      resources: async (cursor?: string) => {
-        const page = await client.request(
-          { method: 'resources/list', params: cursor === undefined ? {} : { cursor } },
-          { timeout: this.options.timeoutMs },
-        );
-        capabilities.resources.push(...page.resources);
-        return page.nextCursor;
-      },
-      resourceTemplates: async (cursor?: string) => {
-        const page = await client.request(
-          { method: 'resources/templates/list', params: cursor === undefined ? {} : { cursor } },
-          { timeout: this.options.timeoutMs },
-        );
-        capabilities.resourceTemplates.push(...page.resourceTemplates);
-        return page.nextCursor;
-      },
-      prompts: async (cursor?: string) => {
-        const page = await client.request(
-          { method: 'prompts/list', params: cursor === undefined ? {} : { cursor } },
-          { timeout: this.options.timeoutMs },
-        );
-        capabilities.prompts.push(...page.prompts);
-        return page.nextCursor;
-      },
+    const options = { timeout: this.options.timeoutMs };
+    const common = { lastResult, maxPages: this.options.maxPages };
+    const lists = {
+      tools: () =>
+        collectList({
+          ...common,
+          key: 'tools',
+          definition: specTypeSchemas.Tool,
+          entries: capabilities.tools,
+          request: (params) => client.request({ method: 'tools/list', params }, options),
+        }),
+      resources: () =>
+        collectList({
+          ...common,
+          key: 'resources',
+          definition: specTypeSchemas.Resource,
+          entries: capabilities.resources,
+          request: (params) => client.request({ method: 'resources/list', params }, options),
+        }),
+      resourceTemplates: () =>
+        collectList({
+          ...common,
+          key: 'resourceTemplates',
+          definition: specTypeSchemas.ResourceTemplate,
+          entries: capabilities.resourceTemplates,
+          request: (params) =>
+            client.request({ method: 'resources/templates/list', params }, options),
+        }),
+      prompts: () =>
+        collectList({
+          ...common,
+          key: 'prompts',
+          definition: specTypeSchemas.Prompt,
+          entries: capabilities.prompts,
+          request: (params) => client.request({ method: 'prompts/list', params }, options),
+        }),
     };
     for (const key of ['tools', 'resources', 'resourceTemplates', 'prompts'] as const) {
       const advertised = key === 'resourceTemplates' ? 'resources' : key;
@@ -220,34 +217,7 @@ export class McpReporter {
         serverId: server.id,
         message: `Fetching ${key} from ${server.id}`,
       });
-      let cursor: string | undefined;
-      const seen = new Set<string>();
-      try {
-        for (let pageNumber = 0; ; pageNumber++) {
-          if (pageNumber === this.options.maxPages) {
-            capabilityStatus[key] = {
-              state: 'incomplete',
-              error: `Page limit reached (${this.options.maxPages}); collected entries are partial.`,
-            };
-            break;
-          }
-          cursor = await requests[key](cursor);
-          if (cursor === undefined) {
-            capabilityStatus[key] = { state: 'complete' };
-            break;
-          }
-          if (seen.has(cursor)) {
-            capabilityStatus[key] = {
-              state: 'incomplete',
-              error: 'Repeated pagination cursor; collected entries are partial.',
-            };
-            break;
-          }
-          seen.add(cursor);
-        }
-      } catch (error) {
-        capabilityStatus[key] = { state: 'incomplete', error: diagnostic(error) };
-      }
+      capabilityStatus[key] = await lists[key]();
     }
     return report;
   }
@@ -268,9 +238,12 @@ export class McpReporter {
           : { versionNegotiation: { mode: mode === 'auto' ? 'auto' : { pin: mode } } }),
       },
     );
+    let lastResult: unknown;
     try {
-      await this.connect(server, client);
-      return await this.collect(server, client);
+      await this.connect(server, client, (result) => {
+        lastResult = result;
+      });
+      return await this.collect(server, client, () => lastResult);
     } finally {
       await this.endSession(client);
       await client.close().catch((error) => {
