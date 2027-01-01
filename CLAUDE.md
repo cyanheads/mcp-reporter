@@ -1,5 +1,11 @@
 # mcp-reporter
 
+**Visibility:** public
+**GitHub Issues:** yes — run `gh issue list` before starting; file what you don't fix
+**Releases:** yes — version bump, dated changelog, annotated tag, GitHub Release
+**Gate:** `bun run devcheck`
+**Ships to:** npm, on release
+
 `mcp-reporter` is an MCP **client** and Markdown report generator. It connects to configured stdio or Streamable HTTP servers and enumerates their advertised tools, resources, resource templates, prompts, and identity. It does not serve MCP, execute tools, read resource contents, or expand prompts.
 
 ## Start here
